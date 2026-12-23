@@ -56,6 +56,28 @@ export interface AllocationPlan {
 
 const EPS = 1e-9;
 
+export interface LenhMua {
+  id: string;
+  ticker: string;
+  quantity: number;
+  /** NGHÌN đồng/cổ và NGHÌN đồng — đơn vị của sổ giao dịch cổ phiếu. */
+  priceThousand: number;
+  amountThousand: number;
+}
+
+/** Các mã cần mua trong kế hoạch, đổi sang đơn vị của sổ giao dịch. */
+export function lenhMuaTuKeHoach(plan: AllocationPlan): LenhMua[] {
+  return plan.rows
+    .filter((r) => r.buyShares > 0)
+    .map((r) => ({
+      id: r.id,
+      ticker: r.ticker,
+      quantity: r.buyShares,
+      priceThousand: r.priceVnd / 1000,
+      amountThousand: r.buyVnd / 1000,
+    }));
+}
+
 /** Tỷ trọng mặc định: E1VFVN30 20%, phần còn lại chia đều cho các mã khác. */
 export function defaultTargets(tickers: { id: string; ticker: string }[]): Record<string, number> {
   const out: Record<string, number> = {};

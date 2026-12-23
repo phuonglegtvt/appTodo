@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { defaultTargets, lapKeHoachPhanBo, type AllocationItem } from './longtermAllocation';
+import { defaultTargets, lapKeHoachPhanBo, lenhMuaTuKeHoach, type AllocationItem } from './longtermAllocation';
 
 const item = (ticker: string, priceVnd: number | null, quantity: number | null, targetPct: number): AllocationItem =>
   ({ id: ticker, ticker, priceVnd, quantity, targetPct });
@@ -57,4 +57,11 @@ describe('lapKeHoachPhanBo', () => {
     expect(() => lapKeHoachPhanBo([item('A', 1, 0, 60), item('B', 1, 0, 30)], 1, 1)).toThrow(/phải bằng 100%/);
     expect(() => lapKeHoachPhanBo([item('A', null, 0, 100)], 1, 1)).toThrow(/Chưa có giá hiện tại của A/);
   });
+});
+
+it('lenhMuaTuKeHoach: chỉ mã cần mua, đổi đồng → nghìn đồng', () => {
+  const p = lapKeHoachPhanBo([item('A', 1000, 900, 50), item('B', 30_680, 0, 50)], 306_800, 1);
+  expect(lenhMuaTuKeHoach(p)).toEqual([
+    { id: 'B', ticker: 'B', quantity: 10, priceThousand: 30.68, amountThousand: 306.8 },
+  ]);
 });

@@ -29,7 +29,7 @@ export function StocksPage({ userId }: Props) {
   const [query, setQuery] = useState('');
   const { order, move, error: orderError, clearError: clearOrderError } = useStockGroupOrder(userId);
   const {
-    transactions, loading: loadingTx, error: txError, record, remove, edit, clearError: clearTxError,
+    transactions, loading: loadingTx, error: txError, record, recordMany, remove, edit, clearError: clearTxError,
   } = useStockTransactions(userId);
   const {
     targets: longtermTargets, loading: loadingTargets, error: targetsError, save: saveTargets,
@@ -151,10 +151,11 @@ export function StocksPage({ userId }: Props) {
           đổi khi danh sách mã đổi ⇒ khởi tạo lại cho mã mới thêm / bớt. */}
       {!loading && !loadingTargets && longtermStocks.length > 0 && (
         <LongtermAllocation
-          key={longtermStocks.map((s) => s.id).join(',')}
+          key={longtermStocks.map((s) => s.id).sort().join(',')}
           stocks={longtermStocks}
           saved={longtermTargets}
           onSave={saveTargets}
+          onBuy={recordMany}
         />
       )}
 

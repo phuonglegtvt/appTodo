@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { supabase } from '../lib/supabaseClient';
 import { applyStockTx, planStockTxDelete, planStockTxEdit, toRecordedStockTxs } from '../lib/stockTransaction';
 import type { Recalc } from '../lib/txChain';
-import type { StockHolding } from '../lib/stockTransaction';
+import type { StockHolding, StockTxResult } from '../lib/stockTransaction';
 import type { Stock } from '../types/stock';
 import type { NewStockTransaction, StockTransaction } from '../types/stockTransaction';
 
@@ -19,11 +19,41 @@ interface UseStockTransactions {
   /** Xoá một giao dịch bất kỳ; các giao dịch sau nó của cùng mã tính lại. */
   remove: (txId: string) => Promise<void>;
   /**
+   * Ghi nhiều giao dịch một lượt (nút "Đã mua" của khối phân bổ). Mỗi mã là một
+   * lần ghi riêng nên có thể ghi được một phần: trả về mã nào đã ghi, mã nào
+   * hỏng và vì sao. Số liệu sai thì NÉM lỗi trước khi ghi bất cứ thứ gì.
+   */
+  recordMany: (items: { stock: Stock; input: NewStockTransaction }[]) => Promise<RecordManyResult>;
+  /**
    * Sửa một giao dịch đã ghi, có thể chuyển sang mã khác (`stock`). Tính lại
    * mọi giao dịch sau nó của mã cũ và (nếu đổi) của mã mới.
    */
   edit: (txId: string, stock: Stock, input: NewStockTransaction) => Promise<void>;
   clearError: () => void;
+}
+
+export interface RecordManyResult {
+  recorded: string[];
+  failed: { ticker: string; message: string }[];
+}
+
+/** Gọi rpc ghi MỘT giao dịch; `kq` là số đã tính sẵn từ `applyStockTx`. */
+async function ghiMotGiaoDich(stock: Stock, input: NewStockTransaction, kq: StockTxResult): Promise<void> {
+  const { error: err } = await supabase.rpc('record_stock_transaction', {
+    p_stock_id: stock.id,
+    p_side: input.side,
+    p_trade_date: input.trade_date,
+    p_quantity: input.quantity,
+    p_price_thousand: input.price_thousand,
+    p_amount_thousand: input.amount_thousand,
+    p_note: input.note,
+    p_before_quantity: stock.quantity,
+    p_before_invested: stock.invested_amount,
+    p_after_quantity: kq.after.quantity,
+    p_after_invested: kq.after.invested_amount,
+    p_realized_pnl_thousand: kq.realizedPnlThousand,
+  });
+  if (err) throw new Error(dienGiaiLoi(err.message));
 }
 
 function dienGiaiLoi(msg: string): string {
@@ -86,26 +116,40 @@ export function useStockTransactions(userId: string): UseStockTransactions {
   }, [userId, taiLai]);
 
   const record = useCallback(async (stock: Stock, input: NewStockTransaction) => {
-    const before = { quantity: stock.quantity, invested_amount: stock.invested_amount };
-    const { after, realizedPnlThousand } = applyStockTx(before, input);
-
-    const { error: err } = await supabase.rpc('record_stock_transaction', {
-      p_stock_id: stock.id,
-      p_side: input.side,
-      p_trade_date: input.trade_date,
-      p_quantity: input.quantity,
-      p_price_thousand: input.price_thousand,
-      p_amount_thousand: input.amount_thousand,
-      p_note: input.note,
-      p_before_quantity: before.quantity,
-      p_before_invested: before.invested_amount,
-      p_after_quantity: after.quantity,
-      p_after_invested: after.invested_amount,
-      p_realized_pnl_thousand: realizedPnlThousand,
-    });
-    if (err) throw new Error(dienGiaiLoi(err.message));
+    const kq = applyStockTx(stock, input);
+    await ghiMotGiaoDich(stock, input, kq);
     await taiLai();
-    return realizedPnlThousand;
+    return kq.realizedPnlThousand;
+  }, [taiLai]);
+
+  const recordMany = useCallback(async (items: { stock: Stock; input: NewStockTransaction }[]) => {
+    // Tính trước TẤT CẢ: một mã có số liệu sai thì dừng khi chưa ghi gì.
+    const daTinh = items.map(({ stock, input }) => {
+      try {
+        return { stock, input, kq: applyStockTx(stock, input) };
+      } catch (err) {
+        throw new Error(`${stock.ticker}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    });
+
+    const kqGhi: RecordManyResult = { recorded: [], failed: [] };
+    for (const { stock, input, kq } of daTinh) {
+      try {
+        await ghiMotGiaoDich(stock, input, kq);
+        kqGhi.recorded.push(stock.ticker);
+      } catch (err) {
+        console.error(`Lỗi ghi giao dịch ${stock.ticker}:`, err);
+        kqGhi.failed.push({ ticker: stock.ticker, message: err instanceof Error ? err.message : String(err) });
+      }
+    }
+
+    // Tải lại hỏng KHÔNG có nghĩa là ghi hỏng — báo riêng, không ném, kẻo người
+    // dùng tưởng chưa ghi rồi bấm lần nữa.
+    await taiLai().catch((err: unknown) => {
+      console.error('Đã ghi nhưng không tải lại được lịch sử giao dịch:', err);
+      setError('Đã ghi giao dịch nhưng không tải lại được lịch sử — hãy tải lại trang.');
+    });
+    return kqGhi;
   }, [taiLai]);
 
   const remove = useCallback(async (txId: string) => {
@@ -154,5 +198,5 @@ export function useStockTransactions(userId: string): UseStockTransactions {
 
   const clearError = useCallback(() => setError(null), []);
 
-  return { transactions, loading, error, record, remove, edit, clearError };
+  return { transactions, loading, error, record, recordMany, remove, edit, clearError };
 }

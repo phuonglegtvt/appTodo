@@ -1,8 +1,10 @@
 import { useState } from 'react';
-import { defaultTargets, lapKeHoachPhanBo, type AllocationPlan } from '../lib/longtermAllocation';
+import { defaultTargets, lapKeHoachPhanBo, lenhMuaTuKeHoach, type AllocationPlan } from '../lib/longtermAllocation';
 import { parseVnNumber } from '../lib/parseNumber';
 import { formatVnd } from '../lib/portfolioClassMeta';
+import type { RecordManyResult } from '../hooks/useStockTransactions';
 import type { Stock } from '../types/stock';
+import type { NewStockTransaction } from '../types/stockTransaction';
 import { MoneyInput } from './MoneyInput';
 
 // Khối "Phân bổ Đầu tư dài hạn" ở tab Cổ phiếu: đặt tỷ trọng mục tiêu từng mã
@@ -17,6 +19,8 @@ interface Props {
   /** Tỷ trọng đã lưu (id → %); null = chưa lưu bao giờ ⇒ dùng mặc định. */
   saved: Record<string, number> | null;
   onSave: (t: Record<string, number>) => Promise<void>;
+  /** Ghi cả loạt lệnh mua vào sổ giao dịch (bảng cổ phiếu tự cộng dồn). */
+  onBuy: (items: { stock: Stock; input: NewStockTransaction }[]) => Promise<RecordManyResult>;
 }
 
 const oNhap = 'rounded-md border border-border bg-surface px-2 py-1.5 text-right font-mono text-[13px] tabular-nums text-text outline-none focus:border-primary dark:border-border-dark dark:bg-surface-2dark dark:text-text-dark dark:focus:border-primary-dark';
@@ -33,6 +37,9 @@ const pct = (v: number) => v.toLocaleString('vi-VN', { maximumFractionDigits: 1 
 const soCo = (v: number) => v.toLocaleString('vi-VN');
 const phanTram = (v: number) => String(Math.round(v * 100) / 100).replace('.', ',');
 
+/** Hôm nay theo giờ máy, YYYY-MM-DD. */
+const homNay = () => new Date().toLocaleDateString('en-CA');
+
 function batDau(stocks: Stock[], saved: Record<string, number> | null): Record<string, string> {
   // Chưa lưu bao giờ ⇒ mặc định. Đã lưu ⇒ lấy số đã lưu; mã mới thêm sau (chưa
   // có trong bản lưu) để 0 và để cảnh báo "tổng ≠ 100%" nhắc người dùng.
@@ -40,11 +47,13 @@ function batDau(stocks: Stock[], saved: Record<string, number> | null): Record<s
   return Object.fromEntries(stocks.map((s) => [s.id, phanTram(goc[s.id] ?? 0)]));
 }
 
-export function LongtermAllocation({ stocks, saved, onSave }: Props) {
+export function LongtermAllocation({ stocks, saved, onSave, onBuy }: Props) {
   const [nhap, setNhap] = useState<Record<string, string>>(() => batDau(stocks, saved));
   const [tien, setTien] = useState<number | null>(10_000_000);
   const [lo, setLo] = useState<1 | 100>(1);
   const [dangLuu, setDangLuu] = useState(false);
+  const [dangGhi, setDangGhi] = useState(false);
+  const [ketQuaMua, setKetQuaMua] = useState<{ ok: boolean; text: string } | null>(null);
   const [thongBao, setThongBao] = useState<{ ok: boolean; text: string } | null>(null);
 
   const so = Object.fromEntries(stocks.map((s) => [s.id, parseVnNumber(nhap[s.id] ?? '')]));
@@ -85,6 +94,51 @@ export function LongtermAllocation({ stocks, saved, onSave }: Props) {
     }
   }
 
+  const lenhMua = plan ? lenhMuaTuKeHoach(plan) : [];
+
+  async function daMua() {
+    if (plan === null || lenhMua.length === 0) return;
+    const danhSach = lenhMua.map((l) => `• ${l.ticker}: ${soCo(l.quantity)} cổ × ${formatVnd(l.priceThousand * 1000)}`).join('\n');
+    if (!confirm(
+      `Ghi ${lenhMua.length} giao dịch MUA ngày hôm nay, tổng ${formatVnd(plan.spentVnd)}?\n\n${danhSach}\n\n`
+      + 'Số cổ và số tiền sẽ cộng vào bảng cổ phiếu. Giá khớp thực tế khác thì sửa ở Lịch sử đầu tư.',
+    )) return;
+
+    const theoMa = new Map(stocks.map((s) => [s.id, s]));
+    setKetQuaMua(null);
+    setDangGhi(true);
+    try {
+      const { recorded, failed } = await onBuy(lenhMua.map((l) => ({
+        stock: theoMa.get(l.id) as Stock,
+        input: {
+          side: 'BUY', trade_date: homNay(), quantity: l.quantity,
+          price_thousand: l.priceThousand, amount_thousand: l.amountThousand, note: 'Phân bổ dài hạn',
+        },
+      })));
+      // Đã ghi được mã nào thì xoá số tiền: để nguyên, bảng sẽ tính ra một loạt
+      // lệnh MỚI cho cùng số tiền đã tiêu và rất dễ bấm nhầm lần hai.
+      if (recorded.length > 0) setTien(null);
+      if (failed.length === 0) {
+        setKetQuaMua({ ok: true, text: `Đã ghi mua ${recorded.length} mã, tổng ${formatVnd(plan.spentVnd)}. Xem ở Lịch sử đầu tư bên dưới.` });
+      } else {
+        const hong = failed.map((f) => {
+          const l = lenhMua.find((x) => x.ticker === f.ticker);
+          return `${f.ticker}${l ? ` (${soCo(l.quantity)} cổ)` : ''}: ${f.message}`;
+        }).join(' · ');
+        setKetQuaMua({
+          ok: false,
+          text: `${recorded.length > 0 ? `Đã ghi ${recorded.join(', ')}. ` : ''}CHƯA ghi được ${hong}. `
+            + 'Xem Lịch sử đầu tư trước khi ghi lại, tránh ghi trùng.',
+        });
+      }
+    } catch (err) {
+      console.error('Lỗi ghi loạt giao dịch mua:', err);
+      setKetQuaMua({ ok: false, text: `Chưa ghi giao dịch nào. ${err instanceof Error ? err.message : String(err)}` });
+    } finally {
+      setDangGhi(false);
+    }
+  }
+
   const theoId = new Map(plan?.rows.map((r) => [r.id, r]) ?? []);
 
   return (
@@ -100,7 +154,7 @@ export function LongtermAllocation({ stocks, saved, onSave }: Props) {
       <div className="flex flex-wrap items-end gap-3">
         <label className="flex flex-col gap-1">
           <span className="text-[11px] font-bold uppercase tracking-[0.06em] text-text-muted dark:text-text-muted-dark">Số tiền định đầu tư (đ)</span>
-          <MoneyInput value={tien} onChange={setTien} className={`w-44 ${oNhap}`} />
+          <MoneyInput value={tien} onChange={(v) => { setTien(v); setKetQuaMua(null); }} className={`w-44 ${oNhap}`} />
         </label>
         <div className="flex flex-col gap-1">
           <span className="text-[11px] font-bold uppercase tracking-[0.06em] text-text-muted dark:text-text-muted-dark">Mua theo</span>
@@ -188,7 +242,20 @@ export function LongtermAllocation({ stocks, saved, onSave }: Props) {
         </table>
       </div>
 
-      {loi !== null && <p role="alert" className="text-[13px] text-amber-700 dark:text-amber-400">⚠ {loi}</p>}
+      {ketQuaMua !== null && (
+        <p role={ketQuaMua.ok ? 'status' : 'alert'} className={`text-[13px] ${ketQuaMua.ok ? 'text-green-600 dark:text-green-400' : 'text-red-600 dark:text-red-400'}`}>
+          {ketQuaMua.ok ? '✓' : '⚠'} {ketQuaMua.text}
+        </p>
+      )}
+
+      {lenhMua.length > 0 && plan !== null && (
+        <button type="button" onClick={() => void daMua()} disabled={dangGhi}
+          className="self-end rounded-lg bg-green-600 px-4 py-2 text-sm font-semibold text-white transition hover:opacity-90 active:scale-95 disabled:opacity-50 dark:bg-green-500 dark:text-bg-dark">
+          {dangGhi ? 'Đang ghi…' : `Đã mua ${lenhMua.length} mã · ${formatVnd(plan.spentVnd)}`}
+        </button>
+      )}
+
+      {loi !== null && ketQuaMua === null && <p role="alert" className="text-[13px] text-amber-700 dark:text-amber-400">⚠ {loi}</p>}
 
       {plan !== null && (
         <div className="flex flex-col gap-1 text-[13px] leading-relaxed text-text-muted dark:text-text-muted-dark">
